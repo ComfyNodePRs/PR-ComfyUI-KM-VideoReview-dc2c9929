@@ -37,6 +37,12 @@ The node is a pure review sink (like Preview Image) — no outputs.
   in brackets) and frame count for A and B, plus base fps and timeline length. Any A/B mismatch
   is flagged here with a ⚠ warning (visible even when the panel is collapsed).
 
+### Exposure / gamma
+
+The 🎨 button opens an adjustment row with **Exposure** (±6 stops) and **gamma** sliders
+plus a reset — applied to the preview pixels on the GPU (WebGL), so riding them never
+re-runs the workflow. If WebGL is unavailable the sliders are inactive.
+
 ### Fast encode + progress bar
 
 Frame encoding is threaded across CPU cores, so a ~50-frame clip pair encodes in seconds
@@ -75,7 +81,7 @@ Clone (or junction) this folder into `ComfyUI/custom_nodes/` and restart ComfyUI
 
 ## Roadmap
 
-- Color-space transforms (exposure / gamma / sRGB / LUT) via a WebGL renderer
+- Color management (input/view transforms, ACES) and LUT support
 - Native VIDEO input support
 - Annotations
 

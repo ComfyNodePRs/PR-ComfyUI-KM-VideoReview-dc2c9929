@@ -44,8 +44,7 @@ class VideoReview:
     DEFAULT_PREVIEW_FORMAT = "jpeg (low quality)"
 
     # Playback resolution = scale factor applied to the source when generating
-    # preview frames. < 1 downscales (faster/lighter); > 1 upscales (no extra
-    # detail — just bigger previews).
+    # preview frames. < 1 downscales (faster/lighter).
     PLAYBACK_RES = {
         "0.25": 0.25,
         "0.5": 0.5,
@@ -61,9 +60,7 @@ class VideoReview:
             },
             "optional": {
                 "images_b": ("IMAGE",),
-                # Input name is "Base fps" (with a space) so it displays that way on
-                # the node; it is received via **kwargs since it is not a valid
-                # Python identifier.
+                # Names with spaces are display labels; they arrive via **kwargs.
                 "Base fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 1.0,
                                        "tooltip": "Base playback rate of the review player (the live rate can be changed in the player)."}),
                 "preview_format": (list(cls.PREVIEW_FORMATS.keys()),
@@ -71,30 +68,25 @@ class VideoReview:
                                     "tooltip": "How preview frames are encoded for the browser. jpeg is fastest to load; webp lossless is pixel-exact but slowest."}),
                 "quality": ("INT", {"default": 90, "min": 1, "max": 100,
                                     "tooltip": "Encode quality for jpeg / webp. Ignored for webp lossless."}),
-                # Space in the name (received via **kwargs) so it displays as
-                # "Playback resolution".
                 "Playback resolution": (list(cls.PLAYBACK_RES.keys()),
                                         {"default": cls.DEFAULT_PLAYBACK_RES,
-                                         "tooltip": "Scale the preview frames relative to the source. Lower = faster load and less memory; higher just makes bigger previews (no extra detail)."}),
+                                         "tooltip": "Scale the preview frames relative to the source. Lower = faster load and less memory."}),
             },
         }
 
     def review(self, images_a, images_b=None, preview_format=None,
                quality=90, **kwargs):
         fps = float(kwargs.get("Base fps", 24.0))
-        # Map the descriptive dropdown label to the internal encoder key.
         fmt = self.PREVIEW_FORMATS.get(preview_format, "jpeg")
         scale = self.PLAYBACK_RES.get(kwargs.get("Playback resolution", "1:1"), 1.0)
         # Fresh id per execution so re-runs never overwrite files the browser
         # may still be fetching from a previous run.
         run_id = "".join(random.choices("abcdefghijklmnopqrstuvwxyz0123456789", k=6))
-        # Node execution progress bar (the green bar on the node, like VHS) so the
-        # encode wait is visible. Counts every frame across both streams.
+        # Node execution progress bar (the green bar on the node, like VHS).
         total = int(images_a.shape[0]) + (int(images_b.shape[0]) if images_b is not None else 0)
         pbar = ProgressBar(total) if ProgressBar else None
-        # Encoding lossless WebP is the dominant cost and is CPU-bound C code that
-        # RELEASES the GIL, so a thread pool gives a near-linear speedup (49 frames
-        # of detailed 4K footage: minutes serial -> tens of seconds threaded).
+        # Color transform + encode are CPU-bound numpy/C code that releases the
+        # GIL, so a thread pool gives a near-linear speedup.
         workers = min(12, (os.cpu_count() or 4))
         with ThreadPoolExecutor(max_workers=workers) as ex:
             a_frames = self._save_batch(images_a, f"vr_{run_id}_a", fmt,
@@ -103,6 +95,7 @@ class VideoReview:
             if images_b is not None:
                 b_frames = self._save_batch(images_b, f"vr_{run_id}_b", fmt,
                                             quality, scale, ex, workers, pbar)
+
         def prev_dim(images):
             w, h = int(images.shape[2]), int(images.shape[1])
             return [max(1, round(w * scale)), max(1, round(h * scale))]
@@ -133,10 +126,20 @@ class VideoReview:
         else:
             save_kwargs = dict(format="JPEG", quality=quality)
 
+        def encode_frame(arr, path):
+            # Runs on a worker thread: uint8 conversion -> PIL -> save.
+            img = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8))
+            if fmt == "jpeg" and img.mode != "RGB":
+                img = img.convert("RGB")
+            if scale != 1.0:
+                w, h = img.size
+                img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+            img.save(path, **save_kwargs)
+
         n = int(images.shape[0])
         results = [None] * n
         # Bound in-flight encodes so peak memory stays at a couple of frames per
-        # worker rather than the whole (decoded) batch.
+        # worker rather than the whole batch.
         max_outstanding = max(2, workers * 2)
         pending = set()
 
@@ -147,19 +150,14 @@ class VideoReview:
                     pbar.update(1)
 
         for i in range(n):
-            # Tensor -> uint8 numpy conversion stays on the main thread: .cpu()
-            # touches the CUDA context, which must not be hit from worker threads.
-            arr = (images[i].cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
-            img = Image.fromarray(arr)
-            if fmt == "jpeg" and img.mode != "RGB":
-                img = img.convert("RGB")
-            if scale != 1.0:
-                w, h = img.size
-                img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+            # Tensor -> numpy stays on the main thread: .cpu() touches the CUDA
+            # context, which must not be hit from worker threads. Keep float so
+            # HDR values survive into the color transform.
+            arr = images[i].cpu().numpy().astype(np.float32, copy=False)
             file = f"{filename}_{counter + i:05}_.{ext}"
             path = os.path.join(full_folder, file)
             results[i] = {"filename": file, "subfolder": subfolder, "type": "temp"}
-            pending.add(ex.submit(img.save, path, **save_kwargs))
+            pending.add(ex.submit(encode_frame, arr, path))
             if len(pending) >= max_outstanding:
                 done, pending = wait(pending, return_when=FIRST_COMPLETED)
                 tick(done)

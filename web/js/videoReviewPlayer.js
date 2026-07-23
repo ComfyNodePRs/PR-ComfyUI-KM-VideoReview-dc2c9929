@@ -2,6 +2,8 @@
 // Side-effect-free module: only exports the class (ComfyUI auto-imports every
 // .js under WEB_DIRECTORY, so nothing may run at import time).
 
+import { VRColorEngine } from "./videoReviewColor.js";
+
 const MAX_CONCURRENT_LOADS = 8;
 const FPS_OPTIONS = [4, 8, 12, 24, 25, 30, 48, 96];
 const MODES = [
@@ -52,6 +54,15 @@ const CSS = `
 .vr-scrub-knob { position:absolute; top:50%; left:0%; width:11px; height:11px; margin-left:-5px;
   transform:translateY(-50%); border-radius:50%; background:#fff; box-shadow:0 0 2px #000; pointer-events:none; }
 .vr-counter { min-width:64px; text-align:center; font-variant-numeric:tabular-nums; }
+.vr-colorbar { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px;
+  padding:4px 8px; background:#1c1c1c; border-top:1px solid #2a2a2a; flex:0 0 auto; font-size:11px; }
+.vr-colorbar label { color:#9a9a9a; }
+.vr-colorbar input[type=range] { width:90px; height:14px; }
+.vr-colorbar .vr-cc-val { min-width:34px; text-align:right; font-variant-numeric:tabular-nums; color:#ccc; }
+.vr-colorbar select { background:#2a2a2a; color:#ccc; border:1px solid #3a3a3a; border-radius:3px; height:22px; }
+.vr-colorbar button { background:#2a2a2a; color:#ccc; border:1px solid #3a3a3a; border-radius:3px;
+  height:22px; min-width:24px; cursor:pointer; font-size:11px; }
+.vr-colorbar button:hover { background:#383838; }
 .vr-info { flex:0 0 auto; background:#181818; border-top:1px solid #2a2a2a; }
 .vr-info-header { display:flex; align-items:center; padding:5px 8px; cursor:pointer; color:#9a9a9a; user-select:none; font-size:11px; }
 .vr-info-header:hover { color:#fff; }
@@ -105,7 +116,10 @@ export class VideoReviewPlayer {
       total: 0,
       badge: "",
       info: null, // { aW,aH,aCount, bW,bH,bCount }
+      cp: { exposure: 0, gamma: 1 }, // interactive exposure/gamma
     };
+    this.engine = null; // VRColorEngine, created lazily
+    this.engineFailed = false;
     this.queue = [];
     this.inflight = 0;
     this.raf = 0;
@@ -288,6 +302,53 @@ export class VideoReviewPlayer {
 
     this.btnFs = btn(gOptions, "⛶", "Fullscreen", () => this.toggleFullscreen());
 
+    this.btnColor = btn(gOptions, "🎨", "Exposure / gamma controls", () =>
+      this.#toggleColorBar()
+    );
+
+    // --- exposure/gamma row (hidden until 🎨 is toggled) ---
+    const cbar = (this.colorBar = document.createElement("div"));
+    cbar.className = "vr-colorbar";
+    cbar.style.display = "none";
+    cbar.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const slider = (labelText, min, max, step, value, fmt, onInput) => {
+      const lab = document.createElement("label");
+      lab.textContent = labelText;
+      const r = document.createElement("input");
+      r.type = "range";
+      r.min = min; r.max = max; r.step = step; r.value = value;
+      const val = document.createElement("span");
+      val.className = "vr-cc-val";
+      val.textContent = fmt(value);
+      r.addEventListener("input", (e) => {
+        e.stopPropagation();
+        const v = parseFloat(r.value);
+        val.textContent = fmt(v);
+        onInput(v);
+        this.#draw();
+      });
+      cbar.append(lab, r, val);
+      return { range: r, val, fmt };
+    };
+    this.expCtl = slider("Exp", -6, 6, 0.1, 0, (v) => v.toFixed(1), (v) => (this.s.cp.exposure = v));
+    this.gamCtl = slider("γ", 0.2, 4, 0.05, 1, (v) => v.toFixed(2), (v) => (this.s.cp.gamma = v));
+
+    const resetBtn = document.createElement("button");
+    resetBtn.textContent = "⟲";
+    resetBtn.title = "Reset exposure and gamma";
+    resetBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.s.cp.exposure = 0;
+      this.s.cp.gamma = 1;
+      this.expCtl.range.value = 0;
+      this.expCtl.val.textContent = this.expCtl.fmt(0);
+      this.gamCtl.range.value = 1;
+      this.gamCtl.val.textContent = this.gamCtl.fmt(1);
+      this.#draw();
+    });
+    cbar.appendChild(resetBtn);
+
     // --- collapsible info section (very bottom) ---
     const info = document.createElement("div");
     info.className = "vr-info";
@@ -309,7 +370,7 @@ export class VideoReviewPlayer {
     infoBody.innerHTML = '<span class="vr-dim">Run the workflow to load clip info.</span>';
     info.append(infoHeader, infoBody);
 
-    root.append(viewport, controls, info);
+    root.append(viewport, controls, cbar, info);
 
     // --- viewport interaction (wipe drag) ---
     canvas.addEventListener("pointerdown", (e) => {
@@ -394,6 +455,35 @@ export class VideoReviewPlayer {
     this.infoOpen = !this.infoOpen;
     this.infoBody.style.display = this.infoOpen ? "" : "none";
     this.infoLabel.textContent = (this.infoOpen ? "▾ " : "▸ ") + "Info";
+  }
+
+  #toggleColorBar() {
+    const show = this.colorBar.style.display === "none";
+    this.colorBar.style.display = show ? "" : "none";
+    this.btnColor.classList.toggle("vr-on", show);
+  }
+
+  #getEngine() {
+    if (!this.engine && !this.engineFailed) {
+      this.engine = new VRColorEngine();
+      if (!this.engine.ok) {
+        this.engineFailed = true;
+        this.engine = null;
+        console.warn("[videoreview] WebGL unavailable — exposure/gamma controls disabled.");
+      }
+    }
+    return this.engine;
+  }
+
+  // Display source for an entry: the raw Image when no adjustment is active,
+  // otherwise the WebGL-transformed canvas.
+  #src(entry) {
+    const img = entry?.img;
+    if (!img?.naturalWidth) return img;
+    const { exposure, gamma } = this.s.cp;
+    if (exposure === 0 && gamma === 1) return img; // identity — skip the GPU
+    const engine = this.#getEngine();
+    return engine?.transform(img, this.s.cp) || img;
   }
 
   #updateInfo() {
@@ -511,6 +601,8 @@ export class VideoReviewPlayer {
     this.ro.disconnect();
     document.removeEventListener("fullscreenchange", this.onFsChange);
     if (document.fullscreenElement === this.root) document.exitFullscreen?.();
+    this.engine?.dispose();
+    this.engine = null;
   }
 
   #abortPending() {
@@ -889,7 +981,7 @@ export class VideoReviewPlayer {
   #blitInto(ctx, entry, rect) {
     if (!entry || !rect) return;
     if (entry.status === "ok" && entry.img?.naturalWidth) {
-      ctx.drawImage(entry.img, rect.x, rect.y, rect.w, rect.h);
+      ctx.drawImage(this.#src(entry), rect.x, rect.y, rect.w, rect.h);
       return;
     }
     ctx.fillStyle = "#1a1a1a";
@@ -908,7 +1000,7 @@ export class VideoReviewPlayer {
     if (!entry) return null;
     if (entry.status === "ok" && entry.img?.naturalWidth) {
       const r = fitRect(entry.img.naturalWidth, entry.img.naturalHeight, x, y, w, h);
-      ctx.drawImage(entry.img, r.x, r.y, r.w, r.h);
+      ctx.drawImage(this.#src(entry), r.x, r.y, r.w, r.h);
       return r;
     }
     // Placeholder for a frame that is still loading or missing.
