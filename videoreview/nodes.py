@@ -50,8 +50,6 @@ class VideoReview:
         "0.25": 0.25,
         "0.5": 0.5,
         "1:1": 1.0,
-        "2X": 2.0,
-        "4X": 4.0,
     }
     DEFAULT_PLAYBACK_RES = "1:1"
 
@@ -105,6 +103,10 @@ class VideoReview:
             if images_b is not None:
                 b_frames = self._save_batch(images_b, f"vr_{run_id}_b", fmt,
                                             quality, scale, ex, workers, pbar)
+        def prev_dim(images):
+            w, h = int(images.shape[2]), int(images.shape[1])
+            return [max(1, round(w * scale)), max(1, round(h * scale))]
+
         # Deliberately NOT using the "images" key: that would trigger the
         # frontend's default preview overlay on top of our player widget.
         return {"ui": {
@@ -113,6 +115,9 @@ class VideoReview:
             "fps": [fps],
             "a_size": [[int(images_a.shape[2]), int(images_a.shape[1])]],
             "b_size": [[int(images_b.shape[2]), int(images_b.shape[1])]] if images_b is not None else [],
+            # Actual encoded preview resolution (source x playback scale).
+            "a_prev": [prev_dim(images_a)],
+            "b_prev": [prev_dim(images_b)] if images_b is not None else [],
         }}
 
     def _save_batch(self, images, prefix, fmt, quality, scale, ex, workers, pbar=None):

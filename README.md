@@ -15,7 +15,7 @@ exact frame, and A/B are synced by construction.
 | `Base fps` | FLOAT | Base playback rate (default 24). The live rate can be changed in the player. |
 | `preview_format` | jpeg (low) / webp (mid) / webp lossless (best) | How preview frames are encoded for the browser. **jpeg** is the default — fastest to load; **webp lossless** is pixel-exact but slowest. |
 | `quality` | INT | For jpeg / webp only. Ignored for webp lossless. |
-| `Playback resolution` | 0.25 / 0.5 / 1:1 / 2X / 4X | Scale the preview frames relative to the source. `1:1` = original. Lower = faster load and less memory; higher just makes bigger previews (no extra detail). |
+| `Playback resolution` | 0.25 / 0.5 / 1:1 | Scale the preview frames relative to the source. `1:1` = original; lower = faster load and less memory. |
 
 The node is a pure review sink (like Preview Image) — no outputs.
 
@@ -25,13 +25,17 @@ The node is a pure review sink (like Preview Image) — no outputs.
   and **A/B Flip** — a full-frame view with an on-screen **A/B button** you click to flip
   between the two streams in place (RV-style, for spotting changes).
 - **Wipe**: click or drag anywhere in the viewport to place the wipe line.
-- **Transport**: first / step back / play reverse / pause / play forward / step forward / last,
-  playback-FPS dropdown (4 / 8 / 12 / 24 / 48 / 96 + your Base fps), timeline scrubber with
-  frame counter.
+- **Transport**: first · step back · play/pause reverse · play/pause forward · step forward ·
+  last. Each **play button toggles play↔pause** for its direction (and shows ⏸ while playing).
+  Playback-FPS dropdown (4 / 8 / 12 / 24 / 25 / 30 / 48 / 96 + your Base fps), and a
+  **fullscreen** button. If the node is made narrow the controls wrap to extra rows as three
+  intact groups (transport · scrubber · options).
+- **Scrubber**: a draggable timeline with frame counter — click anywhere or drag to seek.
 - **Loop button** cycles three modes: **Once** (→, hold at the end) · **Loop** (↻, wrap) ·
   **Bounce** (⇄, ping-pong start→end→start). Defaults to Loop.
-- **Info panel** (collapsible, at the bottom): resolution and frame count for A and B, plus
-  base fps and timeline length.
+- **Info panel** (collapsible, at the bottom): source resolution (with the playback resolution
+  in brackets) and frame count for A and B, plus base fps and timeline length. Any A/B mismatch
+  is flagged here with a ⚠ warning (visible even when the panel is collapsed).
 
 ### Fast encode + progress bar
 
@@ -48,13 +52,16 @@ frames arrive.
 | `←` / `→` | Step one frame back / forward |
 | `Space` | Play / pause |
 | `Home` / `End` | First / last frame |
+| `F` | Flip A/B (enters A/B Flip mode) |
 
 ## Behavior notes
 
-- **Mismatched lengths**: timeline spans the longer sequence; the shorter one holds its last
-  frame. A warning badge shows both counts — nothing is silently hidden.
-- **Mismatched resolutions**: both streams draw into the same rect so wipe/difference stay
-  pixel-aligned (B stretches if aspect differs); a badge shows both sizes. No silent resampling.
+- **Mismatched lengths**: timeline spans the longer sequence; the shorter one **goes black**
+  once past its last frame. Flagged in the Info bar.
+- **Mismatched resolutions**: A and B are composited at **matched heights** — both drawn at the
+  same display height (widths follow each aspect), centered and overlaid. Never stretched; empty
+  area is black; resizing the node zooms both together without changing their relative sizes.
+  Both sizes are shown in the Info bar.
 - Preview frames live in ComfyUI's `temp` directory: they survive browser reloads but are
   cleared when the ComfyUI server restarts — the player will ask you to re-run the workflow.
 - Frames are **not** saved into the workflow JSON.
@@ -71,3 +78,13 @@ Clone (or junction) this folder into `ComfyUI/custom_nodes/` and restart ComfyUI
 - Color-space transforms (exposure / gamma / sRGB / LUT) via a WebGL renderer
 - Native VIDEO input support
 - Annotations
+
+## Acknowledgements
+
+This node builds upon concepts from other ComfyUI community projects:
+
+- **[rgthree-comfy](https://github.com/rgthree/rgthree-comfy)** — its Image Comparer node was the reference for the A/B wipe: compositing two frames on a `<canvas>` with clipped regions, and drawing the divider line with a `difference` blend so it stays visible over any content.
+- **[ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)** (Kosinkadink) — the technique for hosting a rich, self-managed DOM player inside a node via `addDOMWidget` (non-serialized, `hideOnZoom` off, aspect-driven sizing) comes from its video-preview widget.
+- **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — the built-in `PreviewImage` node's temp-directory convention (writing previews under a per-run prefix and serving them as `type: "temp"`) is how this node passes frames to the browser.
+
+Inspired by **[Autodesk RV](https://www.autodesk.com/products/flow-production-tracking/rv)** — the aim was to bring a bit of that frame-accurate A/B review feel into ComfyUI.

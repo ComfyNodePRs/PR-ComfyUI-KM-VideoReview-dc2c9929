@@ -69,6 +69,9 @@ app.registerExtension({
         // Overriding widget.computeSize instead collapses the host to 0px.
         getMinHeight: () => 220,
       });
+      // Default a freshly created node wide/tall enough to show the transport
+      // controls. Restored nodes get their saved size from configure() afterward.
+      this.setSize([Math.max(this.size[0], 480), Math.max(this.size[1], 400)]);
       // Restore the preview after a page reload within the same server session.
       requestAnimationFrame(() => {
         const cached = app.nodeOutputs?.[String(this.id)];

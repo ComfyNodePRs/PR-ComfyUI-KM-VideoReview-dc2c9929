@@ -3,7 +3,7 @@
 // .js under WEB_DIRECTORY, so nothing may run at import time).
 
 const MAX_CONCURRENT_LOADS = 8;
-const FPS_OPTIONS = [4, 8, 12, 24, 48, 96];
+const FPS_OPTIONS = [4, 8, 12, 24, 25, 30, 48, 96];
 const MODES = [
   ["wipeH", "Wipe H"],
   ["wipeV", "Wipe V"],
@@ -18,6 +18,7 @@ const LOOP_MODES = [
   ["loop", "↻", "Loop"],
   ["bounce", "⇄", "Bounce (ping-pong)"],
 ];
+const LOOP_TOOLTIP = "Loop mode — Once / Loop / Bounce.";
 
 const STYLE_ID = "vr-player-style";
 const CSS = `
@@ -34,24 +35,32 @@ const CSS = `
   border:1px solid rgba(255,255,255,0.45); border-radius:3px; font-weight:bold; font-size:13px;
   min-width:28px; height:24px; cursor:pointer; pointer-events:auto; }
 .vr-flip:hover { background:rgba(40,74,106,0.9); border-color:#58f; }
-.vr-badge { position:absolute; top:4px; left:50%; transform:translateX(-50%);
-  background:rgba(170,80,20,.9); color:#fff; padding:2px 8px; border-radius:3px;
-  pointer-events:none; font-size:11px; white-space:nowrap; z-index:2; }
-.vr-controls { display:flex; align-items:center; gap:4px; height:40px; padding:0 6px;
-  background:#1c1c1c; flex:0 0 auto; }
+.vr-info-warn { flex:1 1 auto; text-align:center; color:#e0913f; font-size:11px; }
+.vr-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px;
+  min-height:40px; padding:4px 6px; background:#1c1c1c; flex:0 0 auto; }
+.vr-group { display:flex; align-items:center; gap:4px; }
+.vr-group-scrub { flex:1 1 160px; min-width:120px; }
 .vr-controls button { background:#2a2a2a; color:#ccc; border:1px solid #3a3a3a; border-radius:3px;
   height:24px; min-width:26px; cursor:pointer; padding:0 4px; font-size:12px; line-height:1; }
 .vr-controls button:hover { background:#383838; }
 .vr-controls button.vr-on { background:#2a4a6a; border-color:#58f; color:#fff; }
 .vr-controls select { background:#2a2a2a; color:#ccc; border:1px solid #3a3a3a; border-radius:3px; height:24px; }
-.vr-scrub { flex:1 1 auto; min-width:40px; }
+.vr-scrub { flex:1 1 auto; min-width:40px; height:16px; position:relative; cursor:pointer; }
+.vr-scrub-track { position:absolute; left:0; right:0; top:50%; transform:translateY(-50%);
+  height:5px; background:#333; border-radius:3px; overflow:hidden; }
+.vr-scrub-fill { height:100%; width:0%; background:#58f; }
+.vr-scrub-knob { position:absolute; top:50%; left:0%; width:11px; height:11px; margin-left:-5px;
+  transform:translateY(-50%); border-radius:50%; background:#fff; box-shadow:0 0 2px #000; pointer-events:none; }
 .vr-counter { min-width:64px; text-align:center; font-variant-numeric:tabular-nums; }
 .vr-info { flex:0 0 auto; background:#181818; border-top:1px solid #2a2a2a; }
-.vr-info-header { padding:5px 8px; cursor:pointer; color:#9a9a9a; user-select:none; font-size:11px; }
+.vr-info-header { display:flex; align-items:center; padding:5px 8px; cursor:pointer; color:#9a9a9a; user-select:none; font-size:11px; }
 .vr-info-header:hover { color:#fff; }
 .vr-info-body { padding:0 10px 8px; color:#bbb; font-size:11px; line-height:1.6; }
 .vr-info-body .vr-k { color:#7fb0ff; }
 .vr-info-body .vr-dim { color:#777; }
+.vr-root:fullscreen { background:#000; border-radius:0; }
+.vr-root:fullscreen .vr-controls { height:56px; padding:0 12px; }
+.vr-root:fullscreen .vr-controls button { height:30px; min-width:32px; font-size:14px; }
 `;
 
 function ensureStyle() {
@@ -82,7 +91,8 @@ export class VideoReviewPlayer {
       frameCount: 0,
       cur: 0,
       playing: false,
-      dir: 1,
+      dir: 1, // travel direction (flips during bounce)
+      playDir: 1, // direction the user pressed (stable through bounce)
       loopMode: "loop", // 'once' | 'loop' | 'bounce'
       fps: 24,
       userFps: false, // user touched the fps select; node fps no longer overrides
@@ -102,12 +112,20 @@ export class VideoReviewPlayer {
     this.lastTs = 0;
     this.acc = 0;
     this.dragging = false;
+    this.scrubbing = false;
     this.infoOpen = false;
 
     this.#buildDom();
     this.#showMessage("Run workflow to load frames");
     this.ro = new ResizeObserver(() => this.#resizeCanvas());
     this.ro.observe(this.viewportEl);
+
+    // Keep the fullscreen button state and canvas size in sync with fullscreen.
+    this.onFsChange = () => {
+      this.btnFs.classList.toggle("vr-on", document.fullscreenElement === this.root);
+      requestAnimationFrame(() => this.#resizeCanvas());
+    };
+    document.addEventListener("fullscreenchange", this.onFsChange);
   }
 
   get rootEl() {
@@ -136,7 +154,7 @@ export class VideoReviewPlayer {
     const flipBtn = (this.flipBtn = document.createElement("button"));
     flipBtn.className = "vr-flip";
     flipBtn.textContent = "A";
-    flipBtn.title = "Click to flip between A and B";
+    flipBtn.title = "Click or press F to flip between A and B";
     flipBtn.style.display = "none";
     flipBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -156,15 +174,19 @@ export class VideoReviewPlayer {
     overlay.append(this.overlayText, this.progressBar);
     viewport.appendChild(overlay);
 
-    const badge = (this.badgeEl = document.createElement("div"));
-    badge.className = "vr-badge";
-    badge.style.display = "none";
-    viewport.appendChild(badge);
-
     const controls = document.createElement("div");
     controls.className = "vr-controls";
+    // Three groups that each stay intact when the bar wraps to multiple rows:
+    // transport buttons · scrubber · mode/options.
+    const gTransport = document.createElement("div");
+    gTransport.className = "vr-group";
+    const gScrub = document.createElement("div");
+    gScrub.className = "vr-group vr-group-scrub";
+    const gOptions = document.createElement("div");
+    gOptions.className = "vr-group";
+    controls.append(gTransport, gScrub, gOptions);
 
-    const btn = (label, title, onclick) => {
+    const btn = (parent, label, title, onclick) => {
       const b = document.createElement("button");
       b.textContent = label;
       b.title = title;
@@ -173,37 +195,61 @@ export class VideoReviewPlayer {
         onclick();
         this.root.focus();
       });
-      controls.appendChild(b);
+      parent.appendChild(b);
       return b;
     };
 
-    btn("⏮", "First frame (Home)", () => this.seek(0));
-    btn("❮", "Step back (←)", () => this.step(-1));
-    this.btnPlayRev = btn("◀", "Play reverse", () => this.play(-1));
-    this.btnPause = btn("⏸", "Pause", () => this.pause());
-    this.btnPlayFwd = btn("▶", "Play forward (Space)", () => this.play(1));
-    btn("❯", "Step forward (→)", () => this.step(1));
-    btn("⏭", "Last frame (End)", () => this.seek(this.s.frameCount - 1));
+    btn(gTransport, "⏮", "First frame (Home)", () => this.seek(0));
+    btn(gTransport, "❮", "Step back (←)", () => this.step(-1));
+    // Play buttons toggle: click to play in that direction, click again to pause.
+    this.btnPlayRev = btn(gTransport, "◀", "Play / pause reverse", () => this.togglePlayDir(-1));
+    this.btnPlayFwd = btn(gTransport, "▶", "Play / pause (Space)", () => this.togglePlayDir(1));
+    btn(gTransport, "❯", "Step forward (→)", () => this.step(1));
+    btn(gTransport, "⏭", "Last frame (End)", () => this.seek(this.s.frameCount - 1));
 
-    const scrub = (this.scrubEl = document.createElement("input"));
-    scrub.type = "range";
+    // Draggable scrubber (custom, so click AND drag both seek reliably even as a
+    // DOM widget over the LiteGraph canvas).
+    const scrub = (this.scrubEl = document.createElement("div"));
     scrub.className = "vr-scrub";
-    scrub.min = 0;
-    scrub.max = 0;
-    scrub.step = 1;
-    scrub.value = 0;
-    scrub.addEventListener("input", (e) => {
+    scrub.title = "Drag to scrub";
+    const track = document.createElement("div");
+    track.className = "vr-scrub-track";
+    this.scrubFill = document.createElement("div");
+    this.scrubFill.className = "vr-scrub-fill";
+    track.appendChild(this.scrubFill);
+    this.scrubKnob = document.createElement("div");
+    this.scrubKnob.className = "vr-scrub-knob";
+    scrub.append(track, this.scrubKnob);
+    const seekToX = (clientX) => {
+      if (!this.s.frameCount) return;
+      const r = scrub.getBoundingClientRect();
+      const frac = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+      this.seek(Math.round(frac * (this.s.frameCount - 1)));
+    };
+    scrub.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      this.pause();
-      this.seek(parseInt(scrub.value, 10) || 0);
+      this.root.focus();
+      this.scrubbing = true;
+      seekToX(e.clientX);
+      try { scrub.setPointerCapture(e.pointerId); } catch {}
     });
-    scrub.addEventListener("pointerdown", (e) => e.stopPropagation());
-    controls.appendChild(scrub);
+    scrub.addEventListener("pointermove", (e) => {
+      if (this.scrubbing) { e.stopPropagation(); seekToX(e.clientX); }
+    });
+    const endScrub = (e) => {
+      if (this.scrubbing) {
+        this.scrubbing = false;
+        try { scrub.releasePointerCapture(e.pointerId); } catch {}
+      }
+    };
+    scrub.addEventListener("pointerup", endScrub);
+    scrub.addEventListener("pointercancel", endScrub);
+    gScrub.appendChild(scrub);
 
     this.counterEl = document.createElement("span");
     this.counterEl.className = "vr-counter";
     this.counterEl.textContent = "– / –";
-    controls.appendChild(this.counterEl);
+    gScrub.appendChild(this.counterEl);
 
     const fpsSel = (this.fpsSel = document.createElement("select"));
     fpsSel.title = "Playback FPS";
@@ -220,10 +266,10 @@ export class VideoReviewPlayer {
       this.setFps(parseFloat(fpsSel.value));
     });
     fpsSel.addEventListener("pointerdown", (e) => e.stopPropagation());
-    controls.appendChild(fpsSel);
+    gOptions.appendChild(fpsSel);
 
     const modeSel = (this.modeSel = document.createElement("select"));
-    modeSel.title = "Compare mode";
+    modeSel.title = "Compare mode — wipe / side-by-side / difference / A-B flip. Press F to flip A/B.";
     for (const [value, label] of MODES) {
       const o = document.createElement("option");
       o.value = value;
@@ -235,17 +281,24 @@ export class VideoReviewPlayer {
       this.setMode(modeSel.value);
     });
     modeSel.addEventListener("pointerdown", (e) => e.stopPropagation());
-    controls.appendChild(modeSel);
+    gOptions.appendChild(modeSel);
 
-    this.btnLoop = btn("↻", "Loop", () => this.cycleLoopMode());
+    this.btnLoop = btn(gOptions, "↻", LOOP_TOOLTIP, () => this.cycleLoopMode());
     this.#syncLoopBtn();
+
+    this.btnFs = btn(gOptions, "⛶", "Fullscreen", () => this.toggleFullscreen());
 
     // --- collapsible info section (very bottom) ---
     const info = document.createElement("div");
     info.className = "vr-info";
     const infoHeader = (this.infoHeader = document.createElement("div"));
     infoHeader.className = "vr-info-header";
-    infoHeader.textContent = "▸ Info";
+    this.infoLabel = document.createElement("span");
+    this.infoLabel.textContent = "▸ Info";
+    this.infoWarn = document.createElement("span");
+    this.infoWarn.className = "vr-info-warn";
+    this.infoWarn.style.display = "none";
+    infoHeader.append(this.infoLabel, this.infoWarn);
     infoHeader.addEventListener("click", (e) => {
       e.stopPropagation();
       this.#toggleInfo();
@@ -303,6 +356,14 @@ export class VideoReviewPlayer {
         case "End":
           this.seek(this.s.frameCount - 1);
           break;
+        case "f":
+        case "F":
+          // Flip A/B (enters A/B Flip mode if needed). Only with two streams.
+          if (this.s.b.length) {
+            if (this.s.mode !== "abflip") this.setMode("abflip");
+            this.#toggleAB();
+          }
+          break;
         default:
           handled = false;
       }
@@ -332,7 +393,7 @@ export class VideoReviewPlayer {
   #toggleInfo() {
     this.infoOpen = !this.infoOpen;
     this.infoBody.style.display = this.infoOpen ? "" : "none";
-    this.infoHeader.textContent = (this.infoOpen ? "▾ " : "▸ ") + "Info";
+    this.infoLabel.textContent = (this.infoOpen ? "▾ " : "▸ ") + "Info";
   }
 
   #updateInfo() {
@@ -341,13 +402,19 @@ export class VideoReviewPlayer {
       this.infoBody.innerHTML = '<span class="vr-dim">Run the workflow to load clip info.</span>';
       return;
     }
-    const fmtRes = (w, h) => (w && h ? `${w}×${h}` : "—");
+    // Actual source resolution, with the playback (encoded) resolution in brackets.
+    const res = (w, h, prev) => {
+      const base = w && h ? `${w}×${h}` : "—";
+      return prev && prev[0]
+        ? `${base} <span class="vr-dim">(${prev[0]}×${prev[1]})</span>`
+        : base;
+    };
     const rows = [
-      `<div><span class="vr-k">A</span> &nbsp;${fmtRes(i.aW, i.aH)} &nbsp;·&nbsp; ${i.aCount} frames</div>`,
+      `<div><span class="vr-k">A</span> &nbsp;${res(i.aW, i.aH, i.aPrev)} &nbsp;·&nbsp; ${i.aCount} frames</div>`,
     ];
     if (i.bCount != null) {
       rows.push(
-        `<div><span class="vr-k">B</span> &nbsp;${fmtRes(i.bW, i.bH)} &nbsp;·&nbsp; ${i.bCount} frames</div>`
+        `<div><span class="vr-k">B</span> &nbsp;${res(i.bW, i.bH, i.bPrev)} &nbsp;·&nbsp; ${i.bCount} frames</div>`
       );
     }
     rows.push(
@@ -396,25 +463,27 @@ export class VideoReviewPlayer {
     this.s.info = {
       aW: aSize?.[0],
       aH: aSize?.[1],
+      aPrev: payload.a_prev?.[0],
       aCount: this.s.a.length,
       bW: this.s.b.length ? bSize?.[0] : null,
       bH: this.s.b.length ? bSize?.[1] : null,
+      bPrev: this.s.b.length ? payload.b_prev?.[0] : null,
       bCount: this.s.b.length ? this.s.b.length : null,
       baseFps: nodeFps ?? this.s.fps,
     };
     this.#updateInfo();
 
-    // Mismatch badges — visible, never silently conformed (see plan).
-    const badges = [];
+    // Mismatch warning — shown in the info bar (never silently conformed).
+    const warns = [];
     if (this.s.b.length && this.s.a.length !== this.s.b.length) {
-      badges.push(`A ${this.s.a.length}f · B ${this.s.b.length}f`);
+      warns.push(`A ${this.s.a.length}f · B ${this.s.b.length}f`);
     }
     if (aSize && bSize && (aSize[0] !== bSize[0] || aSize[1] !== bSize[1])) {
-      badges.push(`A ${aSize[0]}×${aSize[1]} · B ${bSize[0]}×${bSize[1]}`);
+      warns.push(`A ${aSize[0]}×${aSize[1]} · B ${bSize[0]}×${bSize[1]}`);
     }
-    this.s.badge = badges.join("  —  ");
-    this.badgeEl.textContent = this.s.badge;
-    this.badgeEl.style.display = this.s.badge ? "" : "none";
+    const warnText = warns.join("  ·  ");
+    this.infoWarn.textContent = warnText ? `⚠ ${warnText}` : "";
+    this.infoWarn.style.display = warnText ? "" : "none";
 
     // Single-stream mode: hide compare-mode select when there is no B.
     this.modeSel.style.display = this.s.b.length ? "" : "none";
@@ -431,7 +500,6 @@ export class VideoReviewPlayer {
     this.#updateProgress();
     this.#pumpQueue();
 
-    this.scrubEl.max = this.s.frameCount - 1;
     this.#syncTransportUi();
     this.#draw();
   }
@@ -441,6 +509,8 @@ export class VideoReviewPlayer {
     this.s.generation++;
     this.#abortPending();
     this.ro.disconnect();
+    document.removeEventListener("fullscreenchange", this.onFsChange);
+    if (document.fullscreenElement === this.root) document.exitFullscreen?.();
   }
 
   #abortPending() {
@@ -472,8 +542,8 @@ export class VideoReviewPlayer {
         // Redraw if this frame is currently displayed.
         const aIdx = this.s.a.indexOf(entry);
         const bIdx = this.s.b.indexOf(entry);
-        const shownA = Math.min(this.s.cur, this.s.a.length - 1);
-        const shownB = Math.min(this.s.cur, this.s.b.length - 1);
+        const shownA = this.s.cur < this.s.a.length ? this.s.cur : -1;
+        const shownB = this.s.cur < this.s.b.length ? this.s.cur : -1;
         if (aIdx === shownA || bIdx === shownB) this.#draw();
         this.#pumpQueue();
       };
@@ -532,6 +602,7 @@ export class VideoReviewPlayer {
   play(dir = 1) {
     if (!this.s.frameCount) return;
     this.s.dir = dir;
+    this.s.playDir = dir; // remember the pressed direction (bounce flips s.dir)
     if (!this.s.playing) {
       this.s.playing = true;
       this.lastTs = performance.now();
@@ -550,7 +621,19 @@ export class VideoReviewPlayer {
 
   togglePlay() {
     if (this.s.playing) this.pause();
-    else this.play(this.s.dir || 1);
+    else this.play(this.s.playDir || 1);
+  }
+
+  // Play in `dir`; if already playing that direction, pause (so the same button
+  // toggles play/pause).
+  togglePlayDir(dir) {
+    if (this.s.playing && this.s.playDir === dir) this.pause();
+    else this.play(dir);
+  }
+
+  toggleFullscreen() {
+    if (document.fullscreenElement === this.root) document.exitFullscreen?.();
+    else this.root.requestFullscreen?.();
   }
 
   step(delta) {
@@ -605,9 +688,10 @@ export class VideoReviewPlayer {
   }
 
   #syncLoopBtn() {
-    const [mode, icon, title] = LOOP_MODES.find(([m]) => m === this.s.loopMode);
+    const [mode, icon] = LOOP_MODES.find(([m]) => m === this.s.loopMode);
     this.btnLoop.textContent = icon;
-    this.btnLoop.title = title;
+    // Tooltip stays the static LOOP_TOOLTIP (lists all three modes); the current
+    // mode is shown by the icon + highlight.
     this.btnLoop.classList.toggle("vr-on", mode !== "once");
   }
 
@@ -655,11 +739,17 @@ export class VideoReviewPlayer {
   }
 
   #syncTransportUi() {
-    const { cur, frameCount, playing, dir } = this.s;
+    const { cur, frameCount, playing, playDir } = this.s;
     this.counterEl.textContent = frameCount ? `${cur + 1} / ${frameCount}` : "– / –";
-    if (frameCount) this.scrubEl.value = cur;
-    this.btnPlayFwd.classList.toggle("vr-on", playing && dir === 1);
-    this.btnPlayRev.classList.toggle("vr-on", playing && dir === -1);
+    const frac = frameCount > 1 ? cur / (frameCount - 1) : 0;
+    this.scrubFill.style.width = `${frac * 100}%`;
+    this.scrubKnob.style.left = `${frac * 100}%`;
+    const fwdOn = playing && playDir === 1;
+    const revOn = playing && playDir === -1;
+    this.btnPlayFwd.textContent = fwdOn ? "⏸" : "▶";
+    this.btnPlayRev.textContent = revOn ? "⏸" : "◀";
+    this.btnPlayFwd.classList.toggle("vr-on", fwdOn);
+    this.btnPlayRev.classList.toggle("vr-on", revOn);
   }
 
   // ---------------------------------------------------------------- render
@@ -676,8 +766,8 @@ export class VideoReviewPlayer {
   }
 
   #entryAt(list, index) {
-    if (!list.length) return null;
-    return list[Math.min(index, list.length - 1)]; // hold last frame of shorter stream
+    // Out of range -> null so the shorter stream goes black past its last frame.
+    return index < list.length ? list[index] : null;
   }
 
   #draw() {
@@ -694,18 +784,22 @@ export class VideoReviewPlayer {
     const single = !this.s.b.length;
     const mode = single ? "single" : this.s.mode;
 
+    if (mode === "single") {
+      this.#blit(ctx, a, 0, 0, W, H);
+      return;
+    }
+
     if (mode === "abflip") {
       // Full-frame single stream; the on-screen flip button is the A/B label.
-      const entry = this.s.abShow === "a" ? a : b;
-      this.#drawEntry(ctx, entry, 0, 0, W, H);
+      this.#blit(ctx, this.s.abShow === "a" ? a : b, 0, 0, W, H);
       return;
     }
 
     if (mode === "side") {
-      const rA = this.#drawEntry(ctx, a, 0, 0, W / 2, H);
-      const rB = this.#drawEntry(ctx, b, W / 2, 0, W / 2, H);
-      this.#label(ctx, "A", rA);
-      this.#label(ctx, "B", rB, true);
+      this.#blit(ctx, a, 0, 0, W / 2, H);
+      this.#blit(ctx, b, W / 2, 0, W / 2, H);
+      this.#label(ctx, "A", { x: 0, y: 0, w: W / 2, h: H });
+      this.#label(ctx, "B", { x: W / 2, y: 0, w: W / 2, h: H }, true);
       ctx.strokeStyle = "rgba(255,255,255,0.25)";
       ctx.beginPath();
       ctx.moveTo(W / 2, 0);
@@ -714,67 +808,111 @@ export class VideoReviewPlayer {
       return;
     }
 
-    // All remaining modes composite A and B into the SAME rect (pixel-aligned).
-    const rect = this.#drawEntry(ctx, a, 0, 0, W, H);
-    if (mode === "single" || !rect) return;
+    // Shared reference frame: A and B are drawn at MATCHED HEIGHTS (both the same
+    // display height, widths following each aspect), centered and overlaid. The
+    // shared height scales with the node, so resizing zooms both together and
+    // never changes their relative sizes.
+    const { rectA, rectB } = this.#refRects(W, H);
 
     if (mode === "diff") {
+      this.#blitInto(ctx, a, rectA);
       const prev = ctx.globalCompositeOperation;
       ctx.globalCompositeOperation = "difference";
-      this.#drawEntry(ctx, b, 0, 0, W, H, rect);
+      this.#blitInto(ctx, b, rectB);
       ctx.globalCompositeOperation = prev;
       return;
     }
 
-    // wipeH / wipeV
+    // wipeH / wipeV — split at the wipe line: A on the near side, B on the far
+    // side, each in its fixed-scale rect. Empty area / out-of-range stays black.
     const horizontal = mode === "wipeH";
-    const cut = horizontal ? rect.x + rect.w * this.s.wipe : rect.y + rect.h * this.s.wipe;
+    const cut = horizontal ? W * this.s.wipe : H * this.s.wipe;
     ctx.save();
     ctx.beginPath();
-    if (horizontal) ctx.rect(cut, rect.y, rect.x + rect.w - cut, rect.h);
-    else ctx.rect(rect.x, cut, rect.w, rect.y + rect.h - cut);
+    if (horizontal) ctx.rect(0, 0, cut, H);
+    else ctx.rect(0, 0, W, cut);
     ctx.clip();
-    this.#drawEntry(ctx, b, 0, 0, W, H, rect);
+    this.#blitInto(ctx, a, rectA);
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    if (horizontal) ctx.rect(cut, 0, W - cut, H);
+    else ctx.rect(0, cut, W, H - cut);
+    ctx.clip();
+    this.#blitInto(ctx, b, rectB);
     ctx.restore();
 
-    // Divider + grab handle (difference composite stays visible on any content).
+    // Divider + grab handle across the full viewport (difference composite so it
+    // stays visible on any content).
     const prev = ctx.globalCompositeOperation;
     ctx.globalCompositeOperation = "difference";
     ctx.strokeStyle = "#fff";
     ctx.beginPath();
     if (horizontal) {
-      ctx.moveTo(cut, rect.y);
-      ctx.lineTo(cut, rect.y + rect.h);
+      ctx.moveTo(cut, 0);
+      ctx.lineTo(cut, H);
     } else {
-      ctx.moveTo(rect.x, cut);
-      ctx.lineTo(rect.x + rect.w, cut);
+      ctx.moveTo(0, cut);
+      ctx.lineTo(W, cut);
     }
     ctx.stroke();
     ctx.globalCompositeOperation = prev;
     ctx.fillStyle = "#fff";
     ctx.beginPath();
-    if (horizontal) ctx.arc(cut, rect.y + rect.h / 2, 4, 0, Math.PI * 2);
-    else ctx.arc(rect.x + rect.w / 2, cut, 4, 0, Math.PI * 2);
+    if (horizontal) ctx.arc(cut, H / 2, 4, 0, Math.PI * 2);
+    else ctx.arc(W / 2, cut, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    this.#label(ctx, "A", rect);
-    this.#label(ctx, "B", rect, true);
+    this.#label(ctx, "A", { x: 0, y: 0, w: W, h: H });
+    this.#label(ctx, "B", { x: 0, y: 0, w: W, h: H }, true);
   }
 
-  // Draws an entry letterboxed into the given box. If `forceRect` is passed the
-  // image is drawn into that exact rect instead (pixel alignment for wipe/diff,
-  // B distorts when aspect differs — mismatch badge makes that visible).
-  // Returns the rect used, or null if nothing drawable.
-  #drawEntry(ctx, entry, x, y, w, h, forceRect = null) {
+  // Computes matched-HEIGHT rects for A and B: both streams are drawn at the same
+  // display height (widths follow each aspect ratio), centered and overlaid. The
+  // shared height scales with the viewport, so resizing the node zooms both
+  // together and never changes their relative sizes.
+  #refRects(W, H) {
+    const info = this.s.info || {};
+    const aAsp = info.aW && info.aH ? info.aW / info.aH : 0;
+    const bAsp = info.bW && info.bH ? info.bW / info.bH : 0;
+    const compW = Math.max(aAsp, bAsp); // width of the widest stream at height 1
+    if (!compW) return { rectA: null, rectB: null };
+    const s = Math.min(W / compW, H); // shared display height
+    const boxX = (W - compW * s) / 2, boxY = (H - s) / 2;
+    const place = (asp) =>
+      asp ? { x: boxX + (compW * s - asp * s) / 2, y: boxY, w: asp * s, h: s } : null;
+    return { rectA: place(aAsp), rectB: place(bAsp) };
+  }
+
+  // Draws one entry into an explicit, already aspect-correct rect. Null entry or
+  // null rect -> nothing drawn (stays black).
+  #blitInto(ctx, entry, rect) {
+    if (!entry || !rect) return;
+    if (entry.status === "ok" && entry.img?.naturalWidth) {
+      ctx.drawImage(entry.img, rect.x, rect.y, rect.w, rect.h);
+      return;
+    }
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.fillStyle = "#555";
+    ctx.font = "11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(entry.status === "err" ? "missing" : "loading…", rect.x + rect.w / 2, rect.y + rect.h / 2);
+  }
+
+  // Draws one entry letterboxed into the given box, preserving its OWN aspect
+  // ratio (black bars fill the remainder). Returns the drawn rect, or null when
+  // there is nothing to draw (null entry / out of range -> stays black).
+  #blit(ctx, entry, x, y, w, h) {
     if (!entry) return null;
     if (entry.status === "ok" && entry.img?.naturalWidth) {
-      const r =
-        forceRect ?? fitRect(entry.img.naturalWidth, entry.img.naturalHeight, x, y, w, h);
+      const r = fitRect(entry.img.naturalWidth, entry.img.naturalHeight, x, y, w, h);
       ctx.drawImage(entry.img, r.x, r.y, r.w, r.h);
       return r;
     }
     // Placeholder for a frame that is still loading or missing.
-    const r = forceRect ?? fitRect(16, 16 * this.s.aspect, x, y, w, h);
+    const r = fitRect(16, 16 * this.s.aspect, x, y, w, h);
     ctx.fillStyle = "#1a1a1a";
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.fillStyle = "#555";
