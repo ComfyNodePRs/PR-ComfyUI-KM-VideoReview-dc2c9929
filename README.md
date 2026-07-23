@@ -77,13 +77,13 @@ frames arrive.
 
 ## Install
 
-Clone (or junction) this folder into `ComfyUI/custom_nodes/` and restart ComfyUI.
+```
+cd ComfyUI/custom_nodes
+git clone https://github.com/KasunMalinda/ComfyUI-KM-VideoReview.git
+```
 
-## Roadmap
-
-- Color management (input/view transforms, ACES) and LUT support
-- Native VIDEO input support
-- Annotations
+Restart ComfyUI. No extra dependencies — everything used (numpy, Pillow) ships with ComfyUI.
+Find the node as **Video Review (A/B)** (search "video review", "compare", or "wipe").
 
 ## Acknowledgements
 
@@ -94,3 +94,7 @@ This node builds upon concepts from other ComfyUI community projects:
 - **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — the built-in `PreviewImage` node's temp-directory convention (writing previews under a per-run prefix and serving them as `type: "temp"`) is how this node passes frames to the browser.
 
 Inspired by **[Autodesk RV](https://www.autodesk.com/products/flow-production-tracking/rv)** — the aim was to bring a bit of that frame-accurate A/B review feel into ComfyUI.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
