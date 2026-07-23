@@ -3,12 +3,20 @@
 // .js under WEB_DIRECTORY, so nothing may run at import time).
 
 const MAX_CONCURRENT_LOADS = 8;
-const FPS_OPTIONS = [4, 8, 12, 24, 48];
+const FPS_OPTIONS = [4, 8, 12, 24, 48, 96];
 const MODES = [
   ["wipeH", "Wipe H"],
   ["wipeV", "Wipe V"],
   ["side", "Side by Side"],
   ["diff", "Difference"],
+  ["abflip", "A/B Flip"],
+];
+
+// Loop control cycles through these in order.
+const LOOP_MODES = [
+  ["once", "→", "Play once (no loop)"],
+  ["loop", "↻", "Loop"],
+  ["bounce", "⇄", "Bounce (ping-pong)"],
 ];
 
 const STYLE_ID = "vr-player-style";
@@ -19,12 +27,16 @@ const CSS = `
 .vr-viewport { position:relative; flex:1 1 auto; min-height:0; }
 .vr-canvas { position:absolute; inset:0; width:100%; height:100%; }
 .vr-overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center;
-  justify-content:center; gap:8px; background:rgba(0,0,0,.55); pointer-events:none; text-align:center; }
-.vr-progressbar { width:60%; height:3px; background:#333; border-radius:2px; overflow:hidden; }
-.vr-progressbar > div { height:100%; background:#58f; width:0%; }
+  justify-content:center; gap:10px; background:rgba(0,0,0,.55); pointer-events:none; text-align:center; }
+.vr-progressbar { width:70%; height:8px; background:#222; border:1px solid #333; border-radius:4px; overflow:hidden; }
+.vr-progressbar > div { height:100%; background:#3fb950; width:0%; transition:width .08s linear; }
+.vr-flip { position:absolute; top:6px; left:6px; z-index:3; background:rgba(0,0,0,0.6); color:#fff;
+  border:1px solid rgba(255,255,255,0.45); border-radius:3px; font-weight:bold; font-size:13px;
+  min-width:28px; height:24px; cursor:pointer; pointer-events:auto; }
+.vr-flip:hover { background:rgba(40,74,106,0.9); border-color:#58f; }
 .vr-badge { position:absolute; top:4px; left:50%; transform:translateX(-50%);
   background:rgba(170,80,20,.9); color:#fff; padding:2px 8px; border-radius:3px;
-  pointer-events:none; font-size:11px; white-space:nowrap; }
+  pointer-events:none; font-size:11px; white-space:nowrap; z-index:2; }
 .vr-controls { display:flex; align-items:center; gap:4px; height:40px; padding:0 6px;
   background:#1c1c1c; flex:0 0 auto; }
 .vr-controls button { background:#2a2a2a; color:#ccc; border:1px solid #3a3a3a; border-radius:3px;
@@ -34,6 +46,12 @@ const CSS = `
 .vr-controls select { background:#2a2a2a; color:#ccc; border:1px solid #3a3a3a; border-radius:3px; height:24px; }
 .vr-scrub { flex:1 1 auto; min-width:40px; }
 .vr-counter { min-width:64px; text-align:center; font-variant-numeric:tabular-nums; }
+.vr-info { flex:0 0 auto; background:#181818; border-top:1px solid #2a2a2a; }
+.vr-info-header { padding:5px 8px; cursor:pointer; color:#9a9a9a; user-select:none; font-size:11px; }
+.vr-info-header:hover { color:#fff; }
+.vr-info-body { padding:0 10px 8px; color:#bbb; font-size:11px; line-height:1.6; }
+.vr-info-body .vr-k { color:#7fb0ff; }
+.vr-info-body .vr-dim { color:#777; }
 `;
 
 function ensureStyle() {
@@ -65,16 +83,18 @@ export class VideoReviewPlayer {
       cur: 0,
       playing: false,
       dir: 1,
-      loop: true,
+      loopMode: "loop", // 'once' | 'loop' | 'bounce'
       fps: 24,
       userFps: false, // user touched the fps select; node fps no longer overrides
       mode: "wipeH",
       wipe: 0.5,
+      abShow: "a", // which stream A/B Flip mode is showing
       aspect: 9 / 16, // h/w of stream A
       loaded: 0,
       errored: 0,
       total: 0,
       badge: "",
+      info: null, // { aW,aH,aCount, bW,bH,bCount }
     };
     this.queue = [];
     this.inflight = 0;
@@ -82,6 +102,7 @@ export class VideoReviewPlayer {
     this.lastTs = 0;
     this.acc = 0;
     this.dragging = false;
+    this.infoOpen = false;
 
     this.#buildDom();
     this.#showMessage("Run workflow to load frames");
@@ -110,6 +131,20 @@ export class VideoReviewPlayer {
     canvas.className = "vr-canvas";
     this.ctx = canvas.getContext("2d");
     viewport.appendChild(canvas);
+
+    // A/B Flip button — an on-screen clickable label (only shown in A/B Flip mode).
+    const flipBtn = (this.flipBtn = document.createElement("button"));
+    flipBtn.className = "vr-flip";
+    flipBtn.textContent = "A";
+    flipBtn.title = "Click to flip between A and B";
+    flipBtn.style.display = "none";
+    flipBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.#toggleAB();
+      this.root.focus();
+    });
+    flipBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    viewport.appendChild(flipBtn);
 
     const overlay = (this.overlayEl = document.createElement("div"));
     overlay.className = "vr-overlay";
@@ -202,10 +237,26 @@ export class VideoReviewPlayer {
     modeSel.addEventListener("pointerdown", (e) => e.stopPropagation());
     controls.appendChild(modeSel);
 
-    this.btnLoop = btn("↻", "Loop playback", () => this.setLoop(!this.s.loop));
-    this.btnLoop.classList.add("vr-on");
+    this.btnLoop = btn("↻", "Loop", () => this.cycleLoopMode());
+    this.#syncLoopBtn();
 
-    root.append(viewport, controls);
+    // --- collapsible info section (very bottom) ---
+    const info = document.createElement("div");
+    info.className = "vr-info";
+    const infoHeader = (this.infoHeader = document.createElement("div"));
+    infoHeader.className = "vr-info-header";
+    infoHeader.textContent = "▸ Info";
+    infoHeader.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.#toggleInfo();
+    });
+    const infoBody = (this.infoBody = document.createElement("div"));
+    infoBody.className = "vr-info-body";
+    infoBody.style.display = "none";
+    infoBody.innerHTML = '<span class="vr-dim">Run the workflow to load clip info.</span>';
+    info.append(infoHeader, infoBody);
+
+    root.append(viewport, controls, info);
 
     // --- viewport interaction (wipe drag) ---
     canvas.addEventListener("pointerdown", (e) => {
@@ -272,6 +323,39 @@ export class VideoReviewPlayer {
     this.#draw();
   }
 
+  #toggleAB() {
+    this.s.abShow = this.s.abShow === "a" ? "b" : "a";
+    this.flipBtn.textContent = this.s.abShow.toUpperCase();
+    this.#draw();
+  }
+
+  #toggleInfo() {
+    this.infoOpen = !this.infoOpen;
+    this.infoBody.style.display = this.infoOpen ? "" : "none";
+    this.infoHeader.textContent = (this.infoOpen ? "▾ " : "▸ ") + "Info";
+  }
+
+  #updateInfo() {
+    const i = this.s.info;
+    if (!i) {
+      this.infoBody.innerHTML = '<span class="vr-dim">Run the workflow to load clip info.</span>';
+      return;
+    }
+    const fmtRes = (w, h) => (w && h ? `${w}×${h}` : "—");
+    const rows = [
+      `<div><span class="vr-k">A</span> &nbsp;${fmtRes(i.aW, i.aH)} &nbsp;·&nbsp; ${i.aCount} frames</div>`,
+    ];
+    if (i.bCount != null) {
+      rows.push(
+        `<div><span class="vr-k">B</span> &nbsp;${fmtRes(i.bW, i.bH)} &nbsp;·&nbsp; ${i.bCount} frames</div>`
+      );
+    }
+    rows.push(
+      `<div class="vr-dim">Base fps ${i.baseFps} &nbsp;·&nbsp; timeline ${this.s.frameCount} frames</div>`
+    );
+    this.infoBody.innerHTML = rows.join("");
+  }
+
   // ------------------------------------------------------------ load/unload
 
   load(payload) {
@@ -296,22 +380,35 @@ export class VideoReviewPlayer {
     this.s.b = bList.map(toEntry);
     this.s.frameCount = Math.max(this.s.a.length, this.s.b.length);
     this.s.cur = 0;
+    this.s.abShow = "a";
     this.s.loaded = 0;
     this.s.errored = 0;
     this.s.total = this.s.a.length + this.s.b.length;
 
     const aSize = payload.a_size?.[0];
+    const bSize = payload.b_size?.[0];
     if (aSize?.[0] > 0) this.s.aspect = aSize[1] / aSize[0];
 
     const nodeFps = payload.fps?.[0];
     if (nodeFps && !this.s.userFps) this.setFps(nodeFps);
+
+    // Clip info for the collapsible panel.
+    this.s.info = {
+      aW: aSize?.[0],
+      aH: aSize?.[1],
+      aCount: this.s.a.length,
+      bW: this.s.b.length ? bSize?.[0] : null,
+      bH: this.s.b.length ? bSize?.[1] : null,
+      bCount: this.s.b.length ? this.s.b.length : null,
+      baseFps: nodeFps ?? this.s.fps,
+    };
+    this.#updateInfo();
 
     // Mismatch badges — visible, never silently conformed (see plan).
     const badges = [];
     if (this.s.b.length && this.s.a.length !== this.s.b.length) {
       badges.push(`A ${this.s.a.length}f · B ${this.s.b.length}f`);
     }
-    const bSize = payload.b_size?.[0];
     if (aSize && bSize && (aSize[0] !== bSize[0] || aSize[1] !== bSize[1])) {
       badges.push(`A ${aSize[0]}×${aSize[1]} · B ${bSize[0]}×${bSize[1]}`);
     }
@@ -321,6 +418,9 @@ export class VideoReviewPlayer {
 
     // Single-stream mode: hide compare-mode select when there is no B.
     this.modeSel.style.display = this.s.b.length ? "" : "none";
+    // Keep flip button state consistent with the current mode.
+    this.flipBtn.textContent = "A";
+    this.flipBtn.style.display = this.s.mode === "abflip" && this.s.b.length ? "" : "none";
 
     // Interleave A/B so the first frames of both streams arrive first.
     this.queue = [];
@@ -458,7 +558,8 @@ export class VideoReviewPlayer {
     this.pause();
     const n = this.s.frameCount;
     let next = this.s.cur + delta;
-    if (this.s.loop) next = ((next % n) + n) % n;
+    // Manual stepping wraps only in Loop mode; clamps in Once/Bounce.
+    if (this.s.loopMode === "loop") next = ((next % n) + n) % n;
     else next = Math.min(n - 1, Math.max(0, next));
     this.s.cur = next;
     this.#prioritize(next);
@@ -490,14 +591,24 @@ export class VideoReviewPlayer {
   setMode(mode) {
     this.s.mode = mode;
     this.modeSel.value = mode;
+    this.flipBtn.style.display = mode === "abflip" && this.s.b.length ? "" : "none";
+    if (mode === "abflip") this.flipBtn.textContent = this.s.abShow.toUpperCase();
     this.canvas.style.cursor =
       mode === "wipeH" ? "ew-resize" : mode === "wipeV" ? "ns-resize" : "default";
     this.#draw();
   }
 
-  setLoop(on) {
-    this.s.loop = on;
-    this.btnLoop.classList.toggle("vr-on", on);
+  cycleLoopMode() {
+    const idx = LOOP_MODES.findIndex(([m]) => m === this.s.loopMode);
+    this.s.loopMode = LOOP_MODES[(idx + 1) % LOOP_MODES.length][0];
+    this.#syncLoopBtn();
+  }
+
+  #syncLoopBtn() {
+    const [mode, icon, title] = LOOP_MODES.find(([m]) => m === this.s.loopMode);
+    this.btnLoop.textContent = icon;
+    this.btnLoop.title = title;
+    this.btnLoop.classList.toggle("vr-on", mode !== "once");
   }
 
   #tick = (ts) => {
@@ -522,13 +633,24 @@ export class VideoReviewPlayer {
 
   #advance() {
     const n = this.s.frameCount;
+    if (n <= 1) return;
     const next = this.s.cur + this.s.dir;
-    if (this.s.loop) {
+    if (this.s.loopMode === "bounce") {
+      if (next < 0) {
+        this.s.dir = 1;
+        this.s.cur = Math.min(n - 1, 1);
+      } else if (next >= n) {
+        this.s.dir = -1;
+        this.s.cur = Math.max(0, n - 2);
+      } else {
+        this.s.cur = next;
+      }
+    } else if (this.s.loopMode === "loop") {
       this.s.cur = ((next % n) + n) % n;
-    } else if (next < 0 || next >= n) {
-      this.pause(); // hold at the end
     } else {
-      this.s.cur = next;
+      // once
+      if (next < 0 || next >= n) this.pause(); // hold at the end
+      else this.s.cur = next;
     }
   }
 
@@ -571,6 +693,13 @@ export class VideoReviewPlayer {
     const b = this.#entryAt(this.s.b, this.s.cur);
     const single = !this.s.b.length;
     const mode = single ? "single" : this.s.mode;
+
+    if (mode === "abflip") {
+      // Full-frame single stream; the on-screen flip button is the A/B label.
+      const entry = this.s.abShow === "a" ? a : b;
+      this.#drawEntry(ctx, entry, 0, 0, W, H);
+      return;
+    }
 
     if (mode === "side") {
       const rA = this.#drawEntry(ctx, a, 0, 0, W / 2, H);

@@ -4,6 +4,7 @@ import { api } from "../../scripts/api.js";
 import { VideoReviewPlayer } from "./videoReviewPlayer.js";
 
 const CONTROLS_H = 40;
+const INFO_HEADER_H = 26; // collapsed info section (header only)
 const MIN_WIDTH = 320;
 
 // Resize the node so the viewport matches the loaded footage aspect while
@@ -12,7 +13,10 @@ function fitNodeToAspect(node, player) {
   const widget = node.widgets?.find((w) => w.name === "vr_player");
   const topY = widget?.y || 142; // y of the player widget inside the node
   const width = Math.max(node.size[0], MIN_WIDTH);
-  node.setSize([width, topY + Math.round(width * player.aspect) + CONTROLS_H + 8]);
+  node.setSize([
+    width,
+    topY + Math.round(width * player.aspect) + CONTROLS_H + INFO_HEADER_H + 8,
+  ]);
   app.graph.setDirtyCanvas(true, true);
 }
 

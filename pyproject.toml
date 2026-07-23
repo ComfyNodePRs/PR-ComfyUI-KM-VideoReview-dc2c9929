@@ -1,14 +1,16 @@
 [project]
-name = "videoreview"
+name = "ComfyUI-KM-VideoReview"
 description = "RV-style interactive A/B video review player node for ComfyUI - wipe, side-by-side, difference, frame-accurate transport"
 version = "0.1.0"
 license = { file = "LICENSE" }
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/kasunmalinda/videoreview"
+Repository = "https://github.com/kasunmalinda/ComfyUI-KM-VideoReview"
 
 [tool.comfy]
+# PublisherId must match your Comfy Registry publisher handle before publishing.
 PublisherId = ""
-DisplayName = "VideoReview"
+DisplayName = "KM Video Review"
