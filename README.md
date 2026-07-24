@@ -75,6 +75,15 @@ frames arrive.
   comfortable. For 4K sources drop `Playback resolution` to `0.5`/`0.25` or use the jpeg
   `preview_format`.
 
+## Known issues
+
+- **Duplicated workflow tabs can show each other's videos.** If you duplicate a workflow tab,
+  the Video Review nodes in both tabs share the same internal node id, and ComfyUI's preview
+  stores are keyed by that id — so running one tab can replace the video shown in the other.
+  The frames on disk are not affected; re-running a tab always brings back its own result.
+  Workaround: instead of duplicating the tab, copy the nodes into a new workflow (or recreate
+  the Video Review node), which assigns fresh ids.
+
 ## Install
 
 ```

@@ -523,6 +523,9 @@ export class VideoReviewPlayer {
     this.pause();
     this.s.generation++;
     this.#abortPending();
+    // New frame set replaces the old one — free stale GPU textures now rather
+    // than waiting for LRU eviction.
+    this.engine?.clearCache();
 
     const toEntry = (f) => ({
       url: this.api.apiURL(

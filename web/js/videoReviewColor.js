@@ -20,7 +20,10 @@ uniform float u_gamma;    // display gamma adjust
 void main() {
   vec3 c = texture2D(u_tex, v_uv).rgb * exp2(u_exposure);
   c = clamp(c, 0.0, 1.0);
-  if (u_gamma != 1.0) c = pow(c, vec3(1.0 / u_gamma));
+  // Epsilon guards: some older GPU drivers return NaN from pow() at base 0 even
+  // though the spec defines it for positive exponents. 1e-10 is far below 8-bit
+  // quantization, so blacks stay black at any gamma in the slider range.
+  if (u_gamma != 1.0) c = pow(max(c, 1e-10), vec3(1.0 / max(u_gamma, 1e-4)));
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -118,10 +121,17 @@ export class VRColorEngine {
     return this.canvas;
   }
 
-  dispose() {
+  // Free all cached textures (call when a new run replaces the frame set, so
+  // stale textures don't sit in VRAM waiting for LRU eviction).
+  clearCache() {
     if (!this.ok) return;
     for (const tex of this.texCache.values()) this.gl.deleteTexture(tex);
     this.texCache.clear();
+  }
+
+  dispose() {
+    if (!this.ok) return;
+    this.clearCache();
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
     this.ok = false;
   }
