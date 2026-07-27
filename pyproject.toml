@@ -1,16 +1,20 @@
 [project]
 name = "ComfyUI-KM-VideoReview"
 description = "RV-style interactive A/B video review player node for ComfyUI - wipe, side-by-side, difference, frame-accurate transport"
-version = "0.1.0"
+version = "1.0.0"
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/kasunmalinda/ComfyUI-KM-VideoReview"
+Repository = "https://github.com/KasunMalinda/ComfyUI-KM-VideoReview"
+#  Used by Comfy Registry https://registry.comfy.org
+Documentation = "https://github.com/KasunMalinda/ComfyUI-KM-VideoReview/wiki"
+"Bug Tracker" = "https://github.com/KasunMalinda/ComfyUI-KM-VideoReview/issues"
 
 [tool.comfy]
-# PublisherId must match your Comfy Registry publisher handle before publishing.
-PublisherId = ""
-DisplayName = "KM Video Review"
+PublisherId = "kasunmalinda"
+DisplayName = "ComfyUI-KM-VideoReview"
+Icon = ""
+includes = []
