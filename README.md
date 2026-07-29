@@ -86,13 +86,24 @@ frames arrive.
 
 ## Install
 
+### ComfyUI Manager (recommended)
+
+Open **Manager → Custom Nodes Manager**, search for **KM-video review**, and click **Install**.
+Restart ComfyUI when it finishes.
+
+### Manual
+
 ```
 cd ComfyUI/custom_nodes
 git clone https://github.com/KasunMalinda/ComfyUI-KM-VideoReview.git
 ```
 
-Restart ComfyUI. No extra dependencies — everything used (numpy, Pillow) ships with ComfyUI.
-Find the node as **Video Review (A/B)** (search "video review", "compare", or "wipe").
+Restart ComfyUI.
+
+No extra dependencies — everything used (numpy, Pillow) already ships with ComfyUI.
+
+Once installed, find the node as **Video Review (A/B)** — search the node menu for
+"video review", "compare", or "wipe".
 
 ## Acknowledgements
 
